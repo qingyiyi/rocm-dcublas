@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+export CMAKE_PREFIX_PATH="/public/home/iscaslpscs2/local/lib64/cmake/msgpack-cxx:$CMAKE_PREFIX_PATH"
+
 declare -a input_args
 input_args="$@"
 

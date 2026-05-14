@@ -21,7 +21,7 @@ rocBLAS需要Tensile，在install rocblas的过程中会执行下载，编译Ten
 
 ### Msgpack
 
-已安装MsgPack于用户目录。如提示找不到MsgPack，检索CMakefiles文件，找到`if(TENSILE_USE_MSGPACK)`，修改下面的`find_package(...)`。加上：`PATHS /public/home/iscaslpscs2/local/lib64/cmake/msgpack-cxx`。注意语法，放在`REQUIRED`/`CONFIG`后，`NAMES`前。
+已安装MsgPack于用户目录。在rocblas的`install.sh`添加一行：`export CMAKE_PREFIX_PATH="/public/home/iscaslpscs2/local/lib64/cmake/msgpack-cxx:$CMAKE_PREFIX_PATH"`。
 
 Msgpack默认编译需要boost，最好装上。如果此处规避了boost，后面编译的时候还是会遇到调用boost头文件的情况。所以早晚得装。
 
