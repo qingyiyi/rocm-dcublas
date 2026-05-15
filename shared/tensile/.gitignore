@@ -2,7 +2,7 @@
 *.sw*
 *.xml
 *.vscode
-Tensile.egg-info
+# Tensile.egg-info
 build*
 dist
 .cache
