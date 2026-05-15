@@ -38,7 +38,7 @@ tags
 *.log
 
 # build-in-source directory
-build*
+build
 .nfs*
 
 # emacs temporary/backup files
