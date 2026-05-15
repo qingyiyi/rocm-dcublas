@@ -1,0 +1,19 @@
+Metadata-Version: 2.2
+Name: Tensile
+Version: 4.45.0
+Summary: An auto-tuning tool for GEMMs and higher-dimensional tensor contractions on GPUs.
+Home-page: https://github.com/ROCmSoftwarePlatform/Tensile
+Author: Advanced Micro Devices
+License: MIT
+Requires-Python: >=3.5
+License-File: LICENSE.md
+Requires-Dist: pyyaml
+Requires-Dist: msgpack
+Requires-Dist: joblib
+Requires-Dist: rich
+Dynamic: author
+Dynamic: home-page
+Dynamic: license
+Dynamic: requires-dist
+Dynamic: requires-python
+Dynamic: summary
