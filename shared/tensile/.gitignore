@@ -7,7 +7,6 @@ build*
 dist
 .cache
 /*.yaml
-/*.txt
 /*log*
 
 0_Build
