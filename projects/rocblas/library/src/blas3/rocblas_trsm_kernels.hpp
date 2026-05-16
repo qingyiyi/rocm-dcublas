@@ -2636,6 +2636,310 @@ template <const int NB,
           typename SCAL,
           typename ATYPE,
           typename BTYPE>
+ROCBLAS_KERNEL(256)
+rocblas_trsm_small_left_device_loop_unroll(rocblas_fill      uplo,
+                                           rocblas_operation transA,
+                                           rocblas_diagonal  diag,
+                                           int               m,
+                                           int               n,
+                                           SCAL              alpha_dev_host,
+                                           ATYPE             Aa,
+                                           rocblas_stride    offset_A,
+                                           int               lda,
+                                           rocblas_stride    stride_A,
+                                           BTYPE             Ba,
+                                           rocblas_stride    offset_B,
+                                           int               ldb,
+                                           rocblas_stride    stride_B,
+                                           int               batch_count)
+{
+    auto alpha = load_scalar(alpha_dev_host);
+
+    uint32_t batchid = blockIdx.z;
+
+#if DEVICE_GRID_YZ_16BIT
+    for(; batchid < batch_count; batchid += c_YZ_grid_launch_limit)
+    {
+#endif
+        auto A = load_ptr_batch(Aa, batchid, offset_A, stride_A);
+        auto B = load_ptr_batch(Ba, batchid, offset_B, stride_B);
+
+        const int tx = threadIdx.x;
+        const int bx = blockIdx.x;
+
+        int       maxColA = m - 1;
+        const int maxColB = (bx < gridDim.x - 1) ? NB : n - bx * NB;
+
+        B += (tx + bx * NB) * size_t(ldb);
+
+        __shared__ T sA[NB * NB];
+        T            resB[32];
+
+        if(tx <= maxColA)
+        {
+            for(int i = 0; i <= maxColA; i++)
+                sA[i * NB + tx] = A[i * size_t(lda) + tx];
+
+            sA[tx * NB + tx] = T(1.0) / sA[tx * NB + tx];
+        }
+        __syncthreads();
+
+        if(tx >= maxColB)
+            return;
+
+        int i = 0;
+
+        if(maxColA >= 31)
+        {
+            resB[0] = alpha * B[i + 0];
+            resB[1] = alpha * B[i + 1];
+            resB[0] *= sA[(i + 0) * NB + (i + 0)];
+
+            resB[2] = alpha * B[i + 2];
+            resB[3] = alpha * B[i + 3];
+            resB[1] -= resB[0] * sA[i * NB + (i + 1)];
+            resB[1] *= sA[(i + 1) * NB + (i + 1)];
+
+            resB[4] = alpha * B[i + 4];
+            resB[5] = alpha * B[i + 5];
+            for(int j2 = 0; j2 < 2; j2++)
+                resB[2] -= resB[j2] * sA[(i + j2) * NB + (i + 2)];
+            resB[2] *= sA[(i + 2) * NB + (i + 2)];
+
+            resB[6] = alpha * B[i + 6];
+            resB[7] = alpha * B[i + 7];
+            for(int j2 = 0; j2 < 3; j2++)
+                resB[3] -= resB[j2] * sA[(i + j2) * NB + (i + 3)];
+            resB[3] *= sA[(i + 3) * NB + (i + 3)];
+
+            resB[8] = alpha * B[i + 8];
+            resB[9] = alpha * B[i + 9];
+            for(int j2 = 0; j2 < 4; j2++)
+                resB[4] -= resB[j2] * sA[(i + j2) * NB + (i + 4)];
+            resB[4] *= sA[(i + 4) * NB + (i + 4)];
+
+            resB[10] = alpha * B[i + 10];
+            resB[11] = alpha * B[i + 11];
+            for(int j2 = 0; j2 < 5; j2++)
+                resB[5] -= resB[j2] * sA[(i + j2) * NB + (i + 5)];
+            resB[5] *= sA[(i + 5) * NB + (i + 5)];
+
+            resB[12] = alpha * B[i + 12];
+            resB[13] = alpha * B[i + 13];
+            for(int j2 = 0; j2 < 6; j2++)
+                resB[6] -= resB[j2] * sA[(i + j2) * NB + (i + 6)];
+            resB[6] *= sA[(i + 6) * NB + (i + 6)];
+
+            resB[14] = alpha * B[i + 14];
+            for(int j2 = 0; j2 < 7; j2++)
+                resB[7] -= resB[j2] * sA[(i + j2) * NB + (i + 7)];
+            resB[7] *= sA[(i + 7) * NB + (i + 7)];
+
+            resB[15] = alpha * B[i + 15];
+            for(int j2 = 0; j2 < 8; j2++)
+                resB[8] -= resB[j2] * sA[(i + j2) * NB + (i + 8)];
+            resB[8] *= sA[(i + 8) * NB + (i + 8)];
+            B[i + 0] = resB[0];
+
+            resB[16] = alpha * B[i + 16];
+            for(int j2 = 0; j2 < 9; j2++)
+                resB[9] -= resB[j2] * sA[(i + j2) * NB + (i + 9)];
+            resB[9] *= sA[(i + 9) * NB + (i + 9)];
+            B[i + 1] = resB[1];
+
+            resB[17] = alpha * B[i + 17];
+            for(int j2 = 0; j2 < 10; j2++)
+                resB[10] -= resB[j2] * sA[(i + j2) * NB + (i + 10)];
+            resB[10] *= sA[(i + 10) * NB + (i + 10)];
+            B[i + 2] = resB[2];
+
+            resB[18] = alpha * B[i + 18];
+            for(int j2 = 0; j2 < 11; j2++)
+                resB[11] -= resB[j2] * sA[(i + j2) * NB + (i + 11)];
+            resB[11] *= sA[(i + 11) * NB + (i + 11)];
+            B[i + 3] = resB[3];
+
+            resB[19] = alpha * B[i + 19];
+            for(int j2 = 0; j2 < 12; j2++)
+                resB[12] -= resB[j2] * sA[(i + j2) * NB + (i + 12)];
+            resB[12] *= sA[(i + 12) * NB + (i + 12)];
+            B[i + 4] = resB[4];
+
+            resB[20] = alpha * B[i + 20];
+            for(int j2 = 0; j2 < 13; j2++)
+                resB[13] -= resB[j2] * sA[(i + j2) * NB + (i + 13)];
+            resB[13] *= sA[(i + 13) * NB + (i + 13)];
+            B[i + 5] = resB[5];
+
+            resB[21] = alpha * B[i + 21];
+            for(int j2 = 0; j2 < 14; j2++)
+                resB[14] -= resB[j2] * sA[(i + j2) * NB + (i + 14)];
+            resB[14] *= sA[(i + 14) * NB + (i + 14)];
+            B[i + 6] = resB[6];
+
+            resB[22] = alpha * B[i + 22];
+            for(int j2 = 0; j2 < 15; j2++)
+                resB[15] -= resB[j2] * sA[(i + j2) * NB + (i + 15)];
+            resB[15] *= sA[(i + 15) * NB + (i + 15)];
+            B[i + 7] = resB[7];
+
+            resB[23] = alpha * B[i + 23];
+            for(int j2 = 0; j2 < 16; j2++)
+                resB[16] -= resB[j2] * sA[(i + j2) * NB + (i + 16)];
+            resB[16] *= sA[(i + 16) * NB + (i + 16)];
+            B[i + 8] = resB[8];
+
+            resB[24] = alpha * B[i + 24];
+            for(int j2 = 0; j2 < 17; j2++)
+                resB[17] -= resB[j2] * sA[(i + j2) * NB + (i + 17)];
+            resB[17] *= sA[(i + 17) * NB + (i + 17)];
+            B[i + 9] = resB[9];
+
+            resB[25] = alpha * B[i + 25];
+            for(int j2 = 0; j2 < 18; j2++)
+                resB[18] -= resB[j2] * sA[(i + j2) * NB + (i + 18)];
+            resB[18] *= sA[(i + 18) * NB + (i + 18)];
+            B[i + 10] = resB[10];
+
+            resB[26] = alpha * B[i + 26];
+            for(int j2 = 0; j2 < 19; j2++)
+                resB[19] -= resB[j2] * sA[(i + j2) * NB + (i + 19)];
+            resB[19] *= sA[(i + 19) * NB + (i + 19)];
+            B[i + 11] = resB[11];
+
+            resB[27] = alpha * B[i + 27];
+            for(int j2 = 0; j2 < 20; j2++)
+                resB[20] -= resB[j2] * sA[(i + j2) * NB + (i + 20)];
+            resB[20] *= sA[(i + 20) * NB + (i + 20)];
+            B[i + 12] = resB[12];
+
+            resB[28] = alpha * B[i + 28];
+            for(int j2 = 0; j2 < 21; j2++)
+                resB[21] -= resB[j2] * sA[(i + j2) * NB + (i + 21)];
+            resB[21] *= sA[(i + 21) * NB + (i + 21)];
+            B[i + 13] = resB[13];
+
+            resB[29] = alpha * B[i + 29];
+            for(int j2 = 0; j2 < 22; j2++)
+                resB[22] -= resB[j2] * sA[(i + j2) * NB + (i + 22)];
+            resB[22] *= sA[(i + 22) * NB + (i + 22)];
+            B[i + 14] = resB[14];
+
+            resB[30] = alpha * B[i + 30];
+            for(int j2 = 0; j2 < 23; j2++)
+                resB[23] -= resB[j2] * sA[(i + j2) * NB + (i + 23)];
+            resB[23] *= sA[(i + 23) * NB + (i + 23)];
+            B[i + 15] = resB[15];
+            B[i + 16] = resB[16];
+
+            resB[31] = alpha * B[i + 31];
+            for(int j2 = 0; j2 < 24; j2++)
+                resB[24] -= resB[j2] * sA[(i + j2) * NB + (i + 24)];
+            resB[24] *= sA[(i + 24) * NB + (i + 24)];
+            B[i + 17] = resB[17];
+            B[i + 18] = resB[18];
+
+            for(int j2 = 0; j2 < 25; j2++)
+                resB[25] -= resB[j2] * sA[(i + j2) * NB + (i + 25)];
+            resB[25] *= sA[(i + 25) * NB + (i + 25)];
+            B[i + 19] = resB[19];
+            B[i + 20] = resB[20];
+
+            for(int j2 = 0; j2 < 26; j2++)
+                resB[26] -= resB[j2] * sA[(i + j2) * NB + (i + 26)];
+            resB[26] *= sA[(i + 26) * NB + (i + 26)];
+            B[i + 21] = resB[21];
+            B[i + 22] = resB[22];
+
+            for(int j2 = 0; j2 < 27; j2++)
+                resB[27] -= resB[j2] * sA[(i + j2) * NB + (i + 27)];
+            resB[27] *= sA[(i + 27) * NB + (i + 27)];
+            B[i + 23] = resB[23];
+            B[i + 24] = resB[24];
+
+            for(int j2 = 0; j2 < 28; j2++)
+                resB[28] -= resB[j2] * sA[(i + j2) * NB + (i + 28)];
+            resB[28] *= sA[(i + 28) * NB + (i + 28)];
+            B[i + 25] = resB[25];
+            B[i + 26] = resB[26];
+
+            for(int j2 = 0; j2 < 29; j2++)
+                resB[29] -= resB[j2] * sA[(i + j2) * NB + (i + 29)];
+            resB[29] *= sA[(i + 29) * NB + (i + 29)];
+            B[i + 27] = resB[27];
+            B[i + 28] = resB[28];
+
+            for(int j2 = 0; j2 < 30; j2++)
+                resB[30] -= resB[j2] * sA[(i + j2) * NB + (i + 30)];
+            resB[30] *= sA[(i + 30) * NB + (i + 30)];
+            B[i + 29] = resB[29];
+            B[i + 30] = resB[30];
+
+            for(int j2 = 0; j2 < 31; j2++)
+                resB[31] -= resB[j2] * sA[(i + j2) * NB + (i + 31)];
+            resB[31] *= sA[(i + 31) * NB + (i + 31)];
+            B[i + 31] = resB[31];
+
+            i = 32;
+        }
+        if(i > maxColA)
+            return;
+
+        for(; i + 3 <= maxColA; i += 4)
+        {
+            for(int j = 0; j < 4; j++)
+                resB[j] = alpha * B[i + j];
+
+#pragma unroll
+            for(int j1 = 0; j1 < i; j1++)
+            {
+                T           sB_reg  = B[j1];
+                rocblas_int col_off = j1 * NB;
+
+                resB[0] -= sB_reg * sA[col_off + i];
+                resB[1] -= sB_reg * sA[col_off + i + 1];
+                resB[2] -= sB_reg * sA[col_off + i + 2];
+                resB[3] -= sB_reg * sA[col_off + i + 3];
+            }
+
+            for(int j1 = 0; j1 < 4; j1++)
+            {
+                for(int j2 = 0; j2 < j1; j2++)
+                    resB[j1] -= resB[j2] * sA[(i + j2) * NB + (i + j1)];
+
+                resB[j1] *= sA[(i + j1) * NB + (i + j1)];
+                B[i + j1] = resB[j1];
+            }
+        }
+        if(i > maxColA)
+            return;
+
+        for(; i <= maxColA; i++)
+        {
+            resB[0] = alpha * B[i];
+
+            for(int j1 = 0; j1 < i; j1++)
+            {
+                rocblas_int col_off = j1 * NB;
+                T           sB_reg  = B[j1];
+                resB[0] -= sB_reg * sA[col_off + i];
+            }
+
+            resB[0] *= sA[i * NB + i];
+            B[i] = resB[0];
+        }
+#if DEVICE_GRID_YZ_16BIT
+    }
+#endif
+}
+
+template <const int NB,
+          const int STEP_SIZE,
+          bool      LOWER,
+          typename T,
+          typename SCAL,
+          typename ATYPE,
+          typename BTYPE>
 ROCBLAS_KERNEL(NB)
 rocblas_trsm_small_left_device_sharedB(rocblas_fill      uplo,
                                        rocblas_operation transA,
@@ -3068,7 +3372,17 @@ rocblas_status rocblas_trsm_small(rocblas_handle    handle,
             else
             {
                 constexpr bool LOWER = true;
-                if(n > 2 * NB && m > 16)
+                if(diag == rocblas_diagonal_non_unit && m <= 32)
+                    ROCBLAS_LAUNCH_KERNEL_GRID(grid,
+                                               (rocblas_trsm_small_left_device_loop_unroll<NB,
+                                                                                           STEP_SIZE,
+                                                                                           LOWER,
+                                                                                           T,
+                                                                                           SCAL,
+                                                                                           ATYPE,
+                                                                                           BTYPE>),
+                                               TRSM_SMALL_KERNEL_PARAM);
+                else if(n > 2 * NB && m > 16)
                     ROCBLAS_LAUNCH_KERNEL_GRID(grid,
                                                (rocblas_trsm_small_left_device_sharedB<NB,
                                                                                        STEP_SIZE,
