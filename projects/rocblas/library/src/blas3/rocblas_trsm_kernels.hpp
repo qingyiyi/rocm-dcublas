@@ -2629,6 +2629,178 @@ rocblas_trsm_small_left_device(rocblas_fill      uplo,
 #endif
 }
 
+template <const int NB, const int STEP_SIZE, bool LOWER, typename SCAL, typename ATYPE, typename BTYPE>
+ROCBLAS_KERNEL(256)
+rocblas_trsm_small_left_device_double_vectorized(rocblas_fill      uplo,
+                                                 rocblas_operation transA,
+                                                 rocblas_diagonal  diag,
+                                                 int               m,
+                                                 int               n,
+                                                 SCAL              alpha_dev_host,
+                                                 ATYPE             Aa,
+                                                 rocblas_stride    offset_A,
+                                                 int               lda,
+                                                 rocblas_stride    stride_A,
+                                                 BTYPE             Ba,
+                                                 rocblas_stride    offset_B,
+                                                 int               ldb,
+                                                 rocblas_stride    stride_B,
+                                                 int               batch_count)
+{
+    auto alpha = load_scalar(alpha_dev_host);
+
+    uint32_t batchid = blockIdx.z;
+
+#if DEVICE_GRID_YZ_16BIT
+    for(; batchid < batch_count; batchid += c_YZ_grid_launch_limit)
+    {
+#endif
+        auto A = load_ptr_batch(Aa, batchid, offset_A, stride_A);
+        auto B = load_ptr_batch(Ba, batchid, offset_B, stride_B);
+
+        const int tx = threadIdx.x;
+        const int bx = blockIdx.x;
+
+        int       maxColA = NB - 1 > m - 1 ? m - 1 : NB - 1;
+        const int maxColB = (bx < gridDim.x - 1) ? NB : n - bx * NB;
+
+        B += (tx + bx * NB) * size_t(ldb);
+
+        __shared__ double sA[NB * NB];
+
+        if(tx <= maxColA)
+        {
+            for(int i = 0; i <= maxColA; i++)
+                sA[i * NB + tx] = A[i * size_t(lda) + tx];
+
+            sA[tx * NB + tx] = double(1.0) / sA[tx * NB + tx];
+        }
+        __syncthreads();
+
+        if(tx >= maxColB)
+            return;
+
+        int i = 0;
+
+        {
+            double2 resB[16];
+            for(; i + 31 <= maxColA; i += 32)
+            {
+                for(int j = 0; j < 32; j += 2)
+                {
+                    resB[j / 2].x = alpha * B[i + j];
+                    resB[j / 2].y = alpha * B[i + j + 1];
+                }
+
+                for(int j1 = 0; j1 < i; j1++)
+                {
+                    rocblas_int col_off = j1 * NB;
+                    double      sB_reg  = B[j1];
+
+                    for(int j2 = 0; j2 < 32; j2 += 2)
+                    {
+                        resB[j2 / 2].x -= sB_reg * sA[col_off + i + j2];
+                        resB[j2 / 2].y -= sB_reg * sA[col_off + i + j2 + 1];
+                    }
+                }
+
+                for(int j1 = 0; j1 < 32; j1 += 2)
+                {
+                    for(int j2 = 0; j2 < j1; j2 += 2)
+                    {
+                        resB[j1 / 2].x -= resB[j2 / 2].x * sA[(i + j2) * NB + (i + j1)];
+                        if(j2 + 1 < j1)
+                            resB[j1 / 2].x
+                                -= resB[j2 / 2].y * sA[(i + j2 + 1) * NB + (i + j1)];
+                    }
+
+                    resB[j1 / 2].x *= sA[(i + j1) * NB + (i + j1)];
+                    B[i + j1] = resB[j1 / 2].x;
+
+                    for(int j2 = 0; j2 < j1 + 1; j2 += 2)
+                    {
+                        resB[(j1 + 1) / 2].y
+                            -= resB[j2 / 2].x * sA[(i + j2) * NB + (i + j1 + 1)];
+                        if(j2 < j1)
+                            resB[(j1 + 1) / 2].y
+                                -= resB[j2 / 2].y * sA[(i + j2 + 1) * NB + (i + j1 + 1)];
+                    }
+
+                    resB[(j1 + 1) / 2].y *= sA[(i + j1 + 1) * NB + (i + j1 + 1)];
+                    B[i + j1 + 1] = resB[(j1 + 1) / 2].y;
+                }
+            }
+            if(i > maxColA)
+                return;
+        }
+
+        {
+            double2 resB[2];
+            for(; i + 3 <= maxColA; i += 4)
+            {
+                for(int j = 0; j < 4; j += 2)
+                {
+                    resB[j / 2].x = alpha * B[i + j];
+                    resB[j / 2].y = alpha * B[i + j + 1];
+                }
+
+                for(int j1 = 0; j1 < i; j1++)
+                {
+                    rocblas_int col_off = j1 * NB;
+                    double      sB_reg  = B[j1];
+
+                    for(int j2 = 0; j2 < 4; j2 += 2)
+                    {
+                        resB[j2 / 2].x -= sB_reg * sA[col_off + i + j2];
+                        resB[j2 / 2].y -= sB_reg * sA[col_off + i + j2 + 1];
+                    }
+                }
+
+                for(int j1 = 0; j1 < 4; j1 += 2)
+                {
+                    for(int j2 = 0; j2 < j1; j2 += 2)
+                    {
+                        resB[j1 / 2].x -= resB[j2 / 2].x * sA[(i + j2) * NB + (i + j1)];
+                        if(j2 + 1 < j1)
+                            resB[j1 / 2].x
+                                -= resB[j2 / 2].y * sA[(i + j2 + 1) * NB + (i + j1)];
+                    }
+                    resB[j1 / 2].x *= sA[(i + j1) * NB + (i + j1)];
+                    B[i + j1] = resB[j1 / 2].x;
+
+                    for(int j2 = 0; j2 < j1 + 1; j2 += 2)
+                    {
+                        resB[j1 / 2].y
+                            -= resB[j2 / 2].x * sA[(i + j2) * NB + (i + j1 + 1)];
+                        if(j2 < j1)
+                            resB[j1 / 2].y
+                                -= resB[j2 / 2].y * sA[(i + j2 + 1) * NB + (i + j1 + 1)];
+                    }
+                    resB[j1 / 2].y *= sA[(i + j1 + 1) * NB + (i + j1 + 1)];
+                    B[i + j1 + 1] = resB[j1 / 2].y;
+                }
+            }
+            if(i > maxColA)
+                return;
+        }
+
+        for(; i <= maxColA; i++)
+        {
+            double resB = alpha * B[i];
+            for(int j1 = 0; j1 < i; j1++)
+            {
+                rocblas_int col_off = j1 * NB;
+                resB -= B[j1] * sA[col_off + i];
+            }
+            resB *= sA[i * NB + i];
+            B[i] = resB;
+        }
+
+#if DEVICE_GRID_YZ_16BIT
+    }
+#endif
+}
+
 template <const int NB,
           const int STEP_SIZE,
           bool      LOWER,
@@ -3160,6 +3332,192 @@ rocblas_trsm_small_left_device_sharedB(rocblas_fill      uplo,
 #endif
 }
 
+template <typename T, typename SCAL, typename ATYPE, typename BTYPE, const int NB>
+ROCBLAS_KERNEL(2 * NB)
+rocblas_trsm_small_64_left_device_pipeline(rocblas_fill      uplo,
+                                           rocblas_operation transA,
+                                           rocblas_diagonal  diag,
+                                           int               m,
+                                           int               n,
+                                           SCAL              alpha_dev_host,
+                                           ATYPE             Aa,
+                                           rocblas_stride    offset_A,
+                                           int               lda,
+                                           rocblas_stride    stride_A,
+                                           BTYPE             Ba,
+                                           rocblas_stride    offset_B,
+                                           int               ldb,
+                                           rocblas_stride    stride_B,
+                                           int               batch_count)
+{
+    auto alpha = load_scalar(alpha_dev_host);
+
+    uint32_t batchid = blockIdx.z;
+
+#if DEVICE_GRID_YZ_16BIT
+    for(; batchid < batch_count; batchid += c_YZ_grid_launch_limit)
+    {
+#endif
+        auto A = load_ptr_batch(Aa, batchid, offset_A, stride_A);
+        auto B = load_ptr_batch(Ba, batchid, offset_B, stride_B);
+
+        const int tx = threadIdx.x;
+        const int bx = blockIdx.x;
+
+        int       maxColA = NB - 1 > m - 1 ? m - 1 : NB - 1;
+        const int maxColB = (bx < gridDim.x - 1) ? NB : n - bx * NB;
+
+        B += bx * NB * size_t(ldb);
+
+        const int wavefront_2_tx = tx - 64;
+
+        __shared__ T sB[NB * NB / 2];
+        __shared__ T sA_1[NB * NB / 4];
+        __shared__ T sA_2[NB * NB / 4];
+
+        if(tx < maxColB)
+        {
+            for(int i = 0; i < 16; ++i)
+                sB[tx * 32 + i] = alpha * B[tx * size_t(ldb) + i];
+        }
+        else if(tx >= 64)
+        {
+            for(int i = 0; i < 32; i += 2)
+                sA_1[(wavefront_2_tx % 32) * 32 + i + (wavefront_2_tx / 32)]
+                    = A[(wavefront_2_tx % 32) * size_t(lda) + i + (wavefront_2_tx / 32)];
+        }
+        __syncthreads();
+
+        if(tx < maxColB)
+        {
+            for(int i = 16; i < 32; ++i)
+                sB[tx * 32 + i] = alpha * B[tx * size_t(ldb) + i];
+        }
+        else if(tx >= 64 && wavefront_2_tx < maxColB)
+        {
+            for(int i = 0; i < 16; ++i)
+            {
+                for(int j = 0; j < i; ++j)
+                    sB[wavefront_2_tx * 32 + i]
+                        -= sB[wavefront_2_tx * 32 + j] * sA_1[j * 32 + i];
+                if(diag != rocblas_diagonal_unit)
+                    sB[wavefront_2_tx * 32 + i] /= sA_1[i * 32 + i];
+            }
+        }
+        __syncthreads();
+
+        if(tx < 64)
+        {
+            int raw = tx - (tx / 32) * 32;
+
+            for(int i = tx / 32; i < maxColA + 1 - 32; i += 2)
+                sA_2[raw * 32 + i] = A[raw * size_t(lda) + i + 32];
+
+            if(tx < maxColB)
+                for(int i = 0; i < 16; ++i)
+                    B[tx * size_t(ldb) + i] = sB[tx * 32 + i];
+        }
+        else if(tx >= 64 && wavefront_2_tx < maxColB)
+        {
+            for(int i = 16; i < 32; ++i)
+            {
+                for(int j = 0; j < 16; ++j)
+                    sB[wavefront_2_tx * 32 + i]
+                        -= sB[wavefront_2_tx * 32 + j] * sA_1[j * 32 + i];
+            }
+
+            for(int i = 16; i < 32; ++i)
+            {
+                for(int j = 16; j < i; ++j)
+                    sB[wavefront_2_tx * 32 + i]
+                        -= sB[wavefront_2_tx * 32 + j] * sA_1[j * 32 + i];
+                if(diag != rocblas_diagonal_unit)
+                    sB[wavefront_2_tx * 32 + i] /= sA_1[i * 32 + i];
+            }
+        }
+        __syncthreads();
+
+        {
+            T temp_result[16];
+
+            if(tx < maxColB)
+            {
+                for(int i = 16; i < 32; ++i)
+                    B[tx * size_t(ldb) + i] = sB[tx * 32 + i];
+
+                const int tail = (maxColA + 1 - 32 < 16) ? maxColA + 1 - 32 : 16;
+                for(int i = 0; i < tail; ++i)
+                {
+                    temp_result[i] = sA_2[i] * sB[tx * 32];
+                    for(int j = 1; j < 32; ++j)
+                        temp_result[i] += sA_2[j * 32 + i] * sB[tx * 32 + j];
+                }
+            }
+            else if(tx >= 64)
+            {
+                int temp_col = wavefront_2_tx - (wavefront_2_tx / 32) * 32;
+
+                for(int i = wavefront_2_tx / 32; i < maxColA + 1 - 32; i += 2)
+                    if(temp_col + 32 < maxColA + 1)
+                        sA_1[temp_col * 32 + i] = A[(temp_col + 32) * size_t(lda) + i + 32];
+
+                if(wavefront_2_tx < maxColB)
+                {
+                    for(int i = 16; i < (maxColA + 1 - 32); ++i)
+                    {
+                        temp_result[i - 16] = sA_2[i] * sB[wavefront_2_tx * 32];
+                        for(int j = 1; j < 32; ++j)
+                            temp_result[i - 16]
+                                += sA_2[j * 32 + i] * sB[wavefront_2_tx * 32 + j];
+                    }
+                }
+            }
+            __syncthreads();
+
+            if(tx < maxColB)
+            {
+                const int tail = (maxColA + 1 - 32 < 16) ? maxColA + 1 - 32 : 16;
+                for(int i = 0; i < tail; ++i)
+                    sB[tx * 32 + i] = alpha * B[tx * size_t(ldb) + i + 32] - temp_result[i];
+            }
+            else if(tx >= 64 && wavefront_2_tx < maxColB)
+            {
+                for(int i = 16; i < maxColA + 1 - 32; ++i)
+                    sB[wavefront_2_tx * 32 + i]
+                        = alpha * B[wavefront_2_tx * size_t(ldb) + i + 32] - temp_result[i - 16];
+            }
+        }
+        __syncthreads();
+
+        if(tx < maxColB)
+        {
+            for(int i = 0; i < maxColA + 1 - 32; ++i)
+            {
+                for(int j = 0; j < i; ++j)
+                    sB[tx * 32 + i] -= sB[tx * 32 + j] * sA_1[j * 32 + i];
+                if(diag != rocblas_diagonal_unit)
+                    sB[tx * 32 + i] /= sA_1[i * 32 + i];
+            }
+        }
+        __syncthreads();
+
+        if(tx < maxColB)
+        {
+            for(int i = 0; i < maxColA + 1 - 32; ++i)
+                B[tx * size_t(ldb) + i + 32] = sB[tx * 32 + i];
+        }
+        else if(tx >= 64 && wavefront_2_tx < maxColB)
+        {
+            for(int i = 16; i < maxColA + 1 - 32; ++i)
+                B[wavefront_2_tx * size_t(ldb) + i + 32] = sB[wavefront_2_tx * 32 + i];
+        }
+        __syncthreads();
+
+#if DEVICE_GRID_YZ_16BIT
+    }
+#endif
+}
+
 /*
  *  Uses a substitution method to solve a small problem XA = B. This version uses
  *  less shared memory for double complex types (currently this means not using
@@ -3373,15 +3731,40 @@ rocblas_status rocblas_trsm_small(rocblas_handle    handle,
             {
                 constexpr bool LOWER = true;
                 if(diag == rocblas_diagonal_non_unit && m <= 32)
-                    ROCBLAS_LAUNCH_KERNEL_GRID(grid,
-                                               (rocblas_trsm_small_left_device_loop_unroll<NB,
-                                                                                           STEP_SIZE,
-                                                                                           LOWER,
-                                                                                           T,
-                                                                                           SCAL,
-                                                                                           ATYPE,
-                                                                                           BTYPE>),
-                                               TRSM_SMALL_KERNEL_PARAM);
+                    ROCBLAS_LAUNCH_KERNEL_GRID(
+                        grid,
+                        (rocblas_trsm_small_left_device_loop_unroll<NB,
+                                                                     STEP_SIZE,
+                                                                     LOWER,
+                                                                     T,
+                                                                     SCAL,
+                                                                     ATYPE,
+                                                                     BTYPE>),
+                        TRSM_SMALL_KERNEL_PARAM);
+                else if(diag == rocblas_diagonal_non_unit && m <= 64)
+                {
+                    if constexpr(std::is_same_v<T, double>)
+                        ROCBLAS_LAUNCH_KERNEL_GRID(
+                            grid,
+                            (rocblas_trsm_small_left_device_double_vectorized<NB,
+                                                                               STEP_SIZE,
+                                                                               LOWER,
+                                                                               SCAL,
+                                                                               ATYPE,
+                                                                               BTYPE>),
+                            TRSM_SMALL_KERNEL_PARAM);
+                    else
+                        ROCBLAS_LAUNCH_KERNEL_GRID(
+                            grid,
+                            (rocblas_trsm_small_left_device_loop_unroll<NB,
+                                                                         STEP_SIZE,
+                                                                         LOWER,
+                                                                         T,
+                                                                         SCAL,
+                                                                         ATYPE,
+                                                                         BTYPE>),
+                            TRSM_SMALL_KERNEL_PARAM);
+                }
                 else if(n > 2 * NB && m > 16)
                     ROCBLAS_LAUNCH_KERNEL_GRID(grid,
                                                (rocblas_trsm_small_left_device_sharedB<NB,
@@ -4167,26 +4550,54 @@ rocblas_status rocblas_internal_trsm_launcher(rocblas_handle    handle,
                     if(side == rocblas_side_left)
                     {
                         dim3 grid((n + 64 - 1) / 64, 1, batches);
-                        ROCBLAS_LAUNCH_KERNEL((rocblas_trsm_small_64_left_device<T, T, U, V, 64>),
-                                              grid,
-                                              threads,
-                                              0,
-                                              handle->get_stream(),
-                                              uplo,
-                                              transA,
-                                              diag,
-                                              m,
-                                              n,
-                                              alpha_h,
-                                              A,
-                                              offset_A,
-                                              lda,
-                                              stride_A,
-                                              B,
-                                              offset_B,
-                                              ldb,
-                                              stride_B,
-                                              batch_count);
+                        if(uplo == rocblas_fill_lower && transA == rocblas_operation_none)
+                        {
+                            dim3 pipeline_threads(128);
+                            ROCBLAS_LAUNCH_KERNEL(
+                                (rocblas_trsm_small_64_left_device_pipeline<T, T, U, V, 64>),
+                                grid,
+                                pipeline_threads,
+                                0,
+                                handle->get_stream(),
+                                uplo,
+                                transA,
+                                diag,
+                                m,
+                                n,
+                                alpha_h,
+                                A,
+                                offset_A,
+                                lda,
+                                stride_A,
+                                B,
+                                offset_B,
+                                ldb,
+                                stride_B,
+                                batch_count);
+                        }
+                        else
+                        {
+                            ROCBLAS_LAUNCH_KERNEL((rocblas_trsm_small_64_left_device<T, T, U, V, 64>),
+                                                  grid,
+                                                  threads,
+                                                  0,
+                                                  handle->get_stream(),
+                                                  uplo,
+                                                  transA,
+                                                  diag,
+                                                  m,
+                                                  n,
+                                                  alpha_h,
+                                                  A,
+                                                  offset_A,
+                                                  lda,
+                                                  stride_A,
+                                                  B,
+                                                  offset_B,
+                                                  ldb,
+                                                  stride_B,
+                                                  batch_count);
+                        }
                     }
                     else
                     {
