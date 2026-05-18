@@ -77,6 +77,38 @@ rocblas_trtri_trsm_kernel(rocblas_fill     uplo,
 #endif
 }
 
+template <rocblas_int NB, rocblas_int IB, rocblas_int IBD, typename T, typename U, typename V>
+ROCBLAS_KERNEL(2 * IB)
+rocblas_trtri_trsm_lower_real_kernel(U              A,
+                                     rocblas_stride offset_A,
+                                     rocblas_int    lda,
+                                     rocblas_stride stride_A,
+                                     V              invA,
+                                     rocblas_stride offset_invA,
+                                     rocblas_stride stride_invA,
+                                     rocblas_int    batch_count)
+{
+    rocblas_stride offA    = (2 * blockIdx.x) * (IB * size_t(lda) + IB) + offset_A;
+    rocblas_stride offinvA = ((2 * blockIdx.x) / IBD) * (NB * size_t(NB))
+                             + ((2 * blockIdx.x) % IBD) * (IB * size_t(NB) + IB) + offset_invA;
+
+    uint32_t batch = blockIdx.z;
+
+#if DEVICE_GRID_YZ_16BIT
+    for(; batch < batch_count; batch += c_YZ_grid_launch_limit)
+    {
+#endif
+
+        const T* a_i    = load_ptr_batch(A, batch, offA, stride_A);
+        T*       invA_i = load_ptr_batch(invA, batch, offinvA, stride_invA);
+
+        rocblas_custom_trtri_device_lower_real<IB>(IB, a_i, lda, invA_i, NB);
+
+#if DEVICE_GRID_YZ_16BIT
+    }
+#endif
+}
+
 /* ============================================================================================ */
 
 /*! \brief BLAS Level 3 API
@@ -121,24 +153,27 @@ rocblas_trtri_trsm_kernel(rocblas_fill     uplo,
 
 // assume invA has already been allocated, and leading dimension of invA is NB
 // assume IB is exactly half of NB
-template <rocblas_int NB, bool BATCHED, typename T, typename U, typename V>
-rocblas_status rocblas_trtri_trsm_template(rocblas_handle   handle,
-                                           V                C_tmp,
-                                           rocblas_fill     uplo,
-                                           rocblas_diagonal diag,
-                                           rocblas_int      n,
-                                           U                A,
-                                           rocblas_stride   offset_Ain,
-                                           rocblas_int      lda,
-                                           rocblas_stride   stride_A,
-                                           V                invA,
-                                           rocblas_stride   offset_invAin,
-                                           rocblas_stride   stride_invA,
-                                           rocblas_int      batch_count)
+template <rocblas_int NB, bool BATCHED, bool LOWER_REAL_OPT, typename T, typename U, typename V>
+rocblas_status rocblas_trtri_trsm_template_impl(rocblas_handle   handle,
+                                                V                C_tmp,
+                                                rocblas_fill     uplo,
+                                                rocblas_diagonal diag,
+                                                rocblas_int      n,
+                                                U                A,
+                                                rocblas_stride   offset_Ain,
+                                                rocblas_int      lda,
+                                                rocblas_stride   stride_A,
+                                                V                invA,
+                                                rocblas_stride   offset_invAin,
+                                                rocblas_stride   stride_invA,
+                                                rocblas_int      batch_count)
 {
     // Quick return if possible.
     if(!n)
         return rocblas_status_success;
+
+    static_assert(!LOWER_REAL_OPT || !rocblas_is_complex<T>,
+                  "lower-real TRTRI path is only valid for real data types");
 
     rocblas_status status;
 
@@ -153,8 +188,7 @@ rocblas_status rocblas_trtri_trsm_template(rocblas_handle   handle,
     {
         constexpr rocblas_int IBD = 8;
         constexpr rocblas_int IB  = NB / IBD;
-        dim3                  grid(sub_blocks * IBD / 2, 1, batches);
-        dim3                  threads(IB * IB);
+        dim3 grid(sub_blocks * IBD / 2, 1, batches);
 
         /*
            Algorithm:
@@ -186,21 +220,42 @@ rocblas_status rocblas_trtri_trsm_template(rocblas_handle   handle,
 
         // invert IB * IB diagonal blocks of A and write the result of invA11 and invA22 in invA
 
-        ROCBLAS_LAUNCH_KERNEL((rocblas_trtri_trsm_kernel<NB, IB, IBD, T>),
-                              grid,
-                              threads,
-                              0,
-                              handle->get_stream(),
-                              uplo,
-                              diag,
-                              A,
-                              offset_Ain,
-                              lda,
-                              stride_A,
-                              invA,
-                              offset_invAin,
-                              stride_invA,
-                              batch_count);
+        if constexpr(LOWER_REAL_OPT)
+        {
+            dim3 threads(2 * IB);
+            ROCBLAS_LAUNCH_KERNEL((rocblas_trtri_trsm_lower_real_kernel<NB, IB, IBD, T>),
+                                  grid,
+                                  threads,
+                                  0,
+                                  handle->get_stream(),
+                                  A,
+                                  offset_Ain,
+                                  lda,
+                                  stride_A,
+                                  invA,
+                                  offset_invAin,
+                                  stride_invA,
+                                  batch_count);
+        }
+        else
+        {
+            dim3 threads(IB * IB);
+            ROCBLAS_LAUNCH_KERNEL((rocblas_trtri_trsm_kernel<NB, IB, IBD, T>),
+                                  grid,
+                                  threads,
+                                  0,
+                                  handle->get_stream(),
+                                  uplo,
+                                  diag,
+                                  A,
+                                  offset_Ain,
+                                  lda,
+                                  stride_A,
+                                  invA,
+                                  offset_invAin,
+                                  stride_invA,
+                                  batch_count);
+        }
 
         static constexpr size_t SUB_BLOCKSIZE = 128;
         size_t tri_elements_to_zero           = rocblas_num_non_tri_elements(NB) * sub_blocks;
@@ -397,4 +452,62 @@ rocblas_status rocblas_trtri_trsm_template(rocblas_handle   handle,
     }
 
     return rocblas_status_success;
+}
+
+template <rocblas_int NB, bool BATCHED, typename T, typename U, typename V>
+rocblas_status rocblas_trtri_trsm_template(rocblas_handle   handle,
+                                           V                C_tmp,
+                                           rocblas_fill     uplo,
+                                           rocblas_diagonal diag,
+                                           rocblas_int      n,
+                                           U                A,
+                                           rocblas_stride   offset_Ain,
+                                           rocblas_int      lda,
+                                           rocblas_stride   stride_A,
+                                           V                invA,
+                                           rocblas_stride   offset_invAin,
+                                           rocblas_stride   stride_invA,
+                                           rocblas_int      batch_count)
+{
+    return rocblas_trtri_trsm_template_impl<NB, BATCHED, false, T>(handle,
+                                                                  C_tmp,
+                                                                  uplo,
+                                                                  diag,
+                                                                  n,
+                                                                  A,
+                                                                  offset_Ain,
+                                                                  lda,
+                                                                  stride_A,
+                                                                  invA,
+                                                                  offset_invAin,
+                                                                  stride_invA,
+                                                                  batch_count);
+}
+
+template <rocblas_int NB, bool BATCHED, typename T, typename U, typename V>
+rocblas_status rocblas_trtri_trsm_lower_real_template(rocblas_handle   handle,
+                                                      V                C_tmp,
+                                                      rocblas_int      n,
+                                                      U                A,
+                                                      rocblas_stride   offset_Ain,
+                                                      rocblas_int      lda,
+                                                      rocblas_stride   stride_A,
+                                                      V                invA,
+                                                      rocblas_stride   offset_invAin,
+                                                      rocblas_stride   stride_invA,
+                                                      rocblas_int      batch_count)
+{
+    return rocblas_trtri_trsm_template_impl<NB, BATCHED, true, T>(handle,
+                                                                 C_tmp,
+                                                                 rocblas_fill_lower,
+                                                                 rocblas_diagonal_non_unit,
+                                                                 n,
+                                                                 A,
+                                                                 offset_Ain,
+                                                                 lda,
+                                                                 stride_A,
+                                                                 invA,
+                                                                 offset_invAin,
+                                                                 stride_invA,
+                                                                 batch_count);
 }

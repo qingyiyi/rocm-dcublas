@@ -248,6 +248,127 @@ ROCBLAS_KERNEL_ILF void rocblas_custom_trtri_device(rocblas_fill     uplo,
     }
 }
 
+template <rocblas_int IB, typename T>
+ROCBLAS_KERNEL_ILF void rocblas_custom_trtri_device_lower_real(rocblas_int n,
+                                                               const T*    A,
+                                                               rocblas_int lda,
+                                                               T*          invA,
+                                                               rocblas_int ldinvA)
+{
+    // This path is specialized for non-unit lower triangular real matrices.
+    if(n <= 0)
+        return;
+
+    int    tx = threadIdx.x;
+    size_t ld = size_t(lda);
+
+    __shared__ T temp1[2 * IB];
+    __shared__ T temp2[2 * IB];
+
+    if(tx == 0)
+        temp1[tx] = T(1.0) / A[tx];
+    if(tx > 0)
+        temp1[tx] = A[tx];
+    __syncthreads();
+
+    for(int col = 0; col < 2 * n - 2; col += 2)
+    {
+        if(tx == col)
+            temp2[tx] = T(1.0) / A[tx + (col + 1) * ld];
+        if(tx > col)
+            temp2[tx] = A[tx + (col + 1) * ld];
+
+        T reg = 0;
+        if(tx > col)
+            reg += temp1[tx] * temp1[col];
+
+        for(int step = col + 1; step < 2 * n; step++)
+        {
+            if(tx == step)
+                temp1[tx] = (T(0) - reg) / A[tx + tx * ld];
+            __syncthreads();
+
+            if(tx > step)
+                reg += A[tx + step * ld] * temp1[step];
+            __syncthreads();
+        }
+        __syncthreads();
+
+        if(tx >= col)
+            invA[tx + col * size_t(ldinvA)] = temp1[tx];
+        __syncthreads();
+
+        if(tx == col + 1)
+            temp1[tx] = T(1.0) / A[tx + (col + 2) * ld];
+        if(tx > col + 1)
+            temp1[tx] = A[tx + (col + 2) * ld];
+
+        reg = 0;
+        if(tx > col + 1)
+            reg += temp2[tx] * temp2[col + 1];
+
+        for(int step = col + 2; step < 2 * n; step++)
+        {
+            if(tx == step)
+                temp2[tx] = (T(0) - reg) / A[tx + tx * ld];
+            __syncthreads();
+
+            if(tx > step)
+                reg += A[tx + step * ld] * temp2[step];
+            __syncthreads();
+        }
+        __syncthreads();
+
+        if(tx >= col + 1)
+            invA[tx + (col + 1) * size_t(ldinvA)] = temp2[tx];
+    }
+
+    int col = 2 * n - 2;
+    if(tx == col)
+        temp2[tx] = T(1.0) / A[tx + (col + 1) * ld];
+    if(tx > col)
+        temp2[tx] = A[tx + (col + 1) * ld];
+
+    T reg = 0;
+    if(tx > col)
+        reg += temp1[tx] * temp1[col];
+
+    for(int step = col + 1; step < 2 * n; step++)
+    {
+        if(tx == step)
+            temp1[tx] = (T(0) - reg) / A[tx + tx * ld];
+        __syncthreads();
+
+        if(tx > step)
+            reg += A[tx + step * ld] * temp1[step];
+        __syncthreads();
+    }
+    __syncthreads();
+
+    if(tx >= col)
+        invA[tx + col * size_t(ldinvA)] = temp1[tx];
+    __syncthreads();
+
+    reg = 0;
+    if(tx > col + 1)
+        reg += temp2[tx] * temp2[col + 1];
+
+    for(int step = col + 2; step < 2 * n; step++)
+    {
+        if(tx == step)
+            temp2[tx] = (T(0) - reg) / A[tx + tx * ld];
+        __syncthreads();
+
+        if(tx > step)
+            reg += A[tx + step * ld] * temp2[step];
+        __syncthreads();
+    }
+    __syncthreads();
+
+    if(tx >= col + 1)
+        invA[tx + (col + 1) * size_t(ldinvA)] = temp2[tx];
+}
+
 template <rocblas_int NB, typename T>
 ROCBLAS_KERNEL_ILF void rocblas_trtri_device(rocblas_fill     uplo,
                                              rocblas_diagonal diag,

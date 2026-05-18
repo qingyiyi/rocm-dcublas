@@ -227,7 +227,9 @@ rocblas_status rocblas_internal_trsm_launcher_64(rocblas_handle    handle,
 template <bool BATCHED, typename T, typename U>
 rocblas_status rocblas_internal_trsm_template_mem_64(rocblas_handle              handle,
                                                      rocblas_side                side,
+                                                     rocblas_fill                uplo,
                                                      rocblas_operation           transA,
+                                                     rocblas_diagonal            diag,
                                                      int64_t                     m,
                                                      int64_t                     n,
                                                      int64_t                     lda,
@@ -248,7 +250,9 @@ rocblas_status rocblas_internal_trsm_template_mem_64(rocblas_handle             
         return rocblas_internal_trsm_template_mem<BATCHED, T>(
             handle,
             side,
+            uplo,
             transA,
+            diag,
             m,
             n,
             lda,
@@ -267,20 +271,37 @@ rocblas_status rocblas_internal_trsm_template_mem_64(rocblas_handle             
 
     // Otherwsie we have 64-bi specific memory allocation
     size_t w_x_tmp_size, w_x_tmp_arr_size, w_invA_size, w_invA_arr_size, w_x_tmp_size_backup;
-    auto   memory_status = rocblas_internal_trsm_workspace_size_64<ROCBLAS_TRSM_NB, BATCHED, T>(
-        side,
-        transA,
-        m,
-        n,
-        lda,
-        ldb,
-        batch_count,
-        supplied_invA_size,
-        &w_x_tmp_size,
-        &w_x_tmp_arr_size,
-        &w_invA_size,
-        &w_invA_arr_size,
-        &w_x_tmp_size_backup);
+    rocblas_status memory_status;
+    if constexpr(std::is_same_v<T, float>)
+        memory_status = rocblas_internal_trsm_workspace_size_64<128, BATCHED, T>(
+            side,
+            transA,
+            m,
+            n,
+            lda,
+            ldb,
+            batch_count,
+            supplied_invA_size,
+            &w_x_tmp_size,
+            &w_x_tmp_arr_size,
+            &w_invA_size,
+            &w_invA_arr_size,
+            &w_x_tmp_size_backup);
+    else
+        memory_status = rocblas_internal_trsm_workspace_size_64<ROCBLAS_TRSM_NB, BATCHED, T>(
+            side,
+            transA,
+            m,
+            n,
+            lda,
+            ldb,
+            batch_count,
+            supplied_invA_size,
+            &w_x_tmp_size,
+            &w_x_tmp_arr_size,
+            &w_invA_size,
+            &w_invA_arr_size,
+            &w_x_tmp_size_backup);
 
     if(memory_status != rocblas_status_success && memory_status != rocblas_status_continue)
     {
@@ -384,19 +405,35 @@ ROCBLAS_INTERNAL_EXPORT_NOINLINE rocblas_status
                                             size_t*           w_invA_arr_size,
                                             size_t*           w_x_tmp_size_backup)
 {
-    return rocblas_internal_trsm_workspace_size_64<ROCBLAS_TRSM_NB, false, T>(side,
-                                                                              transA,
-                                                                              m,
-                                                                              n,
-                                                                              lda,
-                                                                              ldb,
-                                                                              batch_count,
-                                                                              supplied_invA_size,
-                                                                              w_x_tmp_size,
-                                                                              w_x_tmp_arr_size,
-                                                                              w_invA_size,
-                                                                              w_invA_arr_size,
-                                                                              w_x_tmp_size_backup);
+    if constexpr(std::is_same_v<T, float>)
+        return rocblas_internal_trsm_workspace_size_64<128, false, T>(side,
+                                                                      transA,
+                                                                      m,
+                                                                      n,
+                                                                      lda,
+                                                                      ldb,
+                                                                      batch_count,
+                                                                      supplied_invA_size,
+                                                                      w_x_tmp_size,
+                                                                      w_x_tmp_arr_size,
+                                                                      w_invA_size,
+                                                                      w_invA_arr_size,
+                                                                      w_x_tmp_size_backup);
+    else
+        return rocblas_internal_trsm_workspace_size_64<ROCBLAS_TRSM_NB, false, T>(
+            side,
+            transA,
+            m,
+            n,
+            lda,
+            ldb,
+            batch_count,
+            supplied_invA_size,
+            w_x_tmp_size,
+            w_x_tmp_arr_size,
+            w_invA_size,
+            w_invA_arr_size,
+            w_x_tmp_size_backup);
 }
 
 template <typename T>
@@ -415,19 +452,35 @@ ROCBLAS_INTERNAL_EXPORT_NOINLINE rocblas_status
                                                     size_t*           w_invA_arr_size,
                                                     size_t*           w_x_tmp_size_backup)
 {
-    return rocblas_internal_trsm_workspace_size_64<ROCBLAS_TRSM_NB, true, T>(side,
-                                                                             transA,
-                                                                             m,
-                                                                             n,
-                                                                             lda,
-                                                                             ldb,
-                                                                             batch_count,
-                                                                             supplied_invA_size,
-                                                                             w_x_tmp_size,
-                                                                             w_x_tmp_arr_size,
-                                                                             w_invA_size,
-                                                                             w_invA_arr_size,
-                                                                             w_x_tmp_size_backup);
+    if constexpr(std::is_same_v<T, float>)
+        return rocblas_internal_trsm_workspace_size_64<128, true, T>(side,
+                                                                     transA,
+                                                                     m,
+                                                                     n,
+                                                                     lda,
+                                                                     ldb,
+                                                                     batch_count,
+                                                                     supplied_invA_size,
+                                                                     w_x_tmp_size,
+                                                                     w_x_tmp_arr_size,
+                                                                     w_invA_size,
+                                                                     w_invA_arr_size,
+                                                                     w_x_tmp_size_backup);
+    else
+        return rocblas_internal_trsm_workspace_size_64<ROCBLAS_TRSM_NB, true, T>(
+            side,
+            transA,
+            m,
+            n,
+            lda,
+            ldb,
+            batch_count,
+            supplied_invA_size,
+            w_x_tmp_size,
+            w_x_tmp_arr_size,
+            w_invA_size,
+            w_invA_arr_size,
+            w_x_tmp_size_backup);
 }
 
 /*! \brief rocblas_internal_trsm_workspace_max_size_64
@@ -515,9 +568,11 @@ rocblas_status rocblas_internal_trsm_workspace_max_size_64(rocblas_side side,
         *w_x_tmp_size_backup = 0;
     }
 
-    int64_t x_size1 = ROCBLAS_TRSM_NB * k / 4;
-    int64_t x_size2 = ROCBLAS_TRSM_NB * ROCBLAS_TRTRI_NB * 2;
-    int64_t x_size3 = ROCBLAS_TRSM_NB * k2;
+    constexpr int64_t block = std::is_same_v<T, float> ? 128 : ROCBLAS_TRSM_NB;
+
+    int64_t x_size1 = block * k / 4;
+    int64_t x_size2 = block * ROCBLAS_TRTRI_NB * 2;
+    int64_t x_size3 = block * k2;
 
     // this will usually be the largest. Many sizes, typically when divisible by ROCBLAS_TRSM_NB, don't need this much memory,
     // but not taking that into account here
@@ -525,10 +580,10 @@ rocblas_status rocblas_internal_trsm_workspace_max_size_64(rocblas_side side,
 
     *w_x_tmp_size = sizeof(T) * batch_count
                     * std::max(std::max(x_size1, x_size2), std::max(x_size3, x_size4));
-    *w_x_tmp_size_backup = sizeof(T) * batch_count * std::max(x_size4, int64_t(ROCBLAS_TRSM_NB));
+    *w_x_tmp_size_backup = sizeof(T) * batch_count * std::max(x_size4, block);
 
     // temporary memory for invA
-    *w_invA_size = ROCBLAS_TRSM_NB * k * sizeof(T) * batch_count;
+    *w_invA_size = block * k * sizeof(T) * batch_count;
 
     // if batched we need memory to hold pointers
     *w_x_tmp_arr_size = BATCHED ? sizeof(T*) * batch_count : 0;
@@ -628,7 +683,7 @@ ROCBLAS_INTERNAL_EXPORT_NOINLINE rocblas_status
                                       rocblas_stride    stride_invA)
 {
     if constexpr(std::is_same_v<T, float>)
-        return rocblas_internal_trsm_launcher_64<ROCBLAS_TRSM_NB, ROCBLAS_SDCTRSV_NB, false>(
+        return rocblas_internal_trsm_launcher_64<128, ROCBLAS_SDCTRSV_NB, false>(
             TRSM_TEMPLATE_PARAMS);
     else if constexpr(std::is_same_v<T, double>)
         return rocblas_internal_trsm_launcher_64<ROCBLAS_TRSM_NB, ROCBLAS_SDCTRSV_NB, false>(
@@ -671,7 +726,7 @@ ROCBLAS_INTERNAL_EXPORT_NOINLINE rocblas_status
                                               rocblas_stride    stride_invA)
 {
     if constexpr(std::is_same_v<T, float>)
-        return rocblas_internal_trsm_launcher_64<ROCBLAS_TRSM_NB, ROCBLAS_SDCTRSV_NB, true>(
+        return rocblas_internal_trsm_launcher_64<128, ROCBLAS_SDCTRSV_NB, true>(
             TRSM_TEMPLATE_PARAMS);
     else if constexpr(std::is_same_v<T, double>)
         return rocblas_internal_trsm_launcher_64<ROCBLAS_TRSM_NB, ROCBLAS_SDCTRSV_NB, true>(
@@ -803,7 +858,9 @@ ROCBLAS_INTERNAL_EXPORT_NOINLINE rocblas_status
     template rocblas_status rocblas_internal_trsm_template_mem_64<BATCHED_, T_, U_>( \
         rocblas_handle    handle,                                                    \
         rocblas_side      side,                                                      \
+        rocblas_fill      uplo,                                                      \
         rocblas_operation transA,                                                    \
+        rocblas_diagonal  diag,                                                      \
         int64_t           m,                                                         \
         int64_t           n,                                                         \
         int64_t           lda,                                                       \

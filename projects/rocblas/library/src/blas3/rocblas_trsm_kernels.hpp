@@ -141,6 +141,49 @@ static const T alpha_1 = T(1);
 template <typename T>
 static const T beta_1 = T(1);
 
+template <typename T>
+inline rocblas_int rocblas_trsm_left_lower_optimal_block_size(rocblas_int m, rocblas_int n)
+{
+    if constexpr(std::is_same_v<T, float>)
+    {
+        return 128;
+    }
+    else if constexpr(std::is_same_v<T, double>)
+    {
+        if(m <= 128)
+            return 64;
+        else if(m <= 256 || (m <= 1024 && n <= 1024))
+            return 128;
+        else if(m <= 2048 && n <= 2048)
+            return 256;
+        else if(m <= 10245 && n <= 10245)
+            return 512;
+        else
+            return 1024;
+    }
+    else
+    {
+        return 256;
+    }
+}
+
+template <typename T>
+inline rocblas_int rocblas_trsm_runtime_block_size(rocblas_side      side,
+                                                   rocblas_fill      uplo,
+                                                   rocblas_operation transA,
+                                                   rocblas_diagonal  diag,
+                                                   rocblas_int       m,
+                                                   rocblas_int       n)
+{
+    if(side == rocblas_side_left && uplo == rocblas_fill_lower
+       && transA == rocblas_operation_none && diag == rocblas_diagonal_non_unit)
+    {
+        return rocblas_trsm_left_lower_optimal_block_size<T>(m, n);
+    }
+
+    return ROCBLAS_TRSM_NB;
+}
+
 template <int DIM_X, int DIM_Y, typename T, typename U, typename V>
 ROCBLAS_KERNEL(DIM_X* DIM_Y)
 rocblas_copy_matrix_trsm(rocblas_int    rows,
@@ -1820,7 +1863,7 @@ rocblas_status rocblas_internal_trsm_workspace_size(rocblas_side      side,
                                                     size_t*           w_x_tmp_size_backup)
 {
     if constexpr(std::is_same_v<T, float>)
-        return rocblas_internal_trsm_workspace_size<ROCBLAS_TRSM_NB, false, T>(
+        return rocblas_internal_trsm_workspace_size<128, false, T>(
             TRSM_WORKSPACE_TEMPLATE_PARAMS);
     else if constexpr(std::is_same_v<T, double>)
         return rocblas_internal_trsm_workspace_size<ROCBLAS_TRSM_NB, false, T>(
@@ -1849,7 +1892,7 @@ rocblas_status rocblas_internal_trsm_batched_workspace_size(rocblas_side      si
                                                             size_t*           w_x_tmp_size_backup)
 {
     if constexpr(std::is_same_v<T, float>)
-        return rocblas_internal_trsm_workspace_size<ROCBLAS_TRSM_NB, true, T>(
+        return rocblas_internal_trsm_workspace_size<128, true, T>(
             TRSM_WORKSPACE_TEMPLATE_PARAMS);
     else if constexpr(std::is_same_v<T, double>)
         return rocblas_internal_trsm_workspace_size<ROCBLAS_TRSM_NB, true, T>(
@@ -1877,7 +1920,9 @@ rocblas_status rocblas_internal_trsm_batched_workspace_size(rocblas_side      si
 template <bool BATCHED, typename T, typename U>
 rocblas_status rocblas_internal_trsm_template_mem(rocblas_handle              handle,
                                                   rocblas_side                side,
+                                                  rocblas_fill                uplo,
                                                   rocblas_operation           transA,
+                                                  rocblas_diagonal            diag,
                                                   rocblas_int                 m,
                                                   rocblas_int                 n,
                                                   rocblas_int                 lda,
@@ -1893,36 +1938,107 @@ rocblas_status rocblas_internal_trsm_template_mem(rocblas_handle              ha
 {
     // Note, for 32-bit implementation we don't need lda/ldb. They're only used in the 64-bit version
     // to see if we can use this 32-bit implementation or the specialized 64-bit one
-    constexpr rocblas_int BLOCK     = ROCBLAS_TRSM_NB;
+    rocblas_int           block;
     auto&                 workspace = static_cast<decltype(handle->device_malloc(0))&>(w_mem);
 
     // calculate needed memory
     size_t w_x_tmp_size, w_x_tmp_arr_size, w_invA_size, w_invA_arr_size, w_x_tmp_size_backup;
     rocblas_status memory_status;
-    if constexpr(BATCHED)
-        memory_status = rocblas_internal_trsm_batched_workspace_size<T>(side,
-                                                                        transA,
-                                                                        m,
-                                                                        n,
-                                                                        batch_count,
-                                                                        supplied_invA_size,
-                                                                        &w_x_tmp_size,
-                                                                        &w_x_tmp_arr_size,
-                                                                        &w_invA_size,
-                                                                        &w_invA_arr_size,
-                                                                        &w_x_tmp_size_backup);
+    if constexpr(std::is_same_v<T, float>)
+    {
+        block = 128;
+        memory_status = rocblas_internal_trsm_workspace_size<128, BATCHED, T>(
+            side,
+            transA,
+            m,
+            n,
+            batch_count,
+            supplied_invA_size,
+            &w_x_tmp_size,
+            &w_x_tmp_arr_size,
+            &w_invA_size,
+            &w_invA_arr_size,
+            &w_x_tmp_size_backup);
+    }
     else
-        memory_status = rocblas_internal_trsm_workspace_size<T>(side,
-                                                                transA,
-                                                                m,
-                                                                n,
-                                                                batch_count,
-                                                                supplied_invA_size,
-                                                                &w_x_tmp_size,
-                                                                &w_x_tmp_arr_size,
-                                                                &w_invA_size,
-                                                                &w_invA_arr_size,
-                                                                &w_x_tmp_size_backup);
+    {
+        block = rocblas_trsm_runtime_block_size<T>(side, uplo, transA, diag, m, n);
+        switch(block)
+        {
+        case 64:
+            memory_status = rocblas_internal_trsm_workspace_size<64, BATCHED, T>(
+                side,
+                transA,
+                m,
+                n,
+                batch_count,
+                supplied_invA_size,
+                &w_x_tmp_size,
+                &w_x_tmp_arr_size,
+                &w_invA_size,
+                &w_invA_arr_size,
+                &w_x_tmp_size_backup);
+            break;
+        case 128:
+            memory_status = rocblas_internal_trsm_workspace_size<128, BATCHED, T>(
+                side,
+                transA,
+                m,
+                n,
+                batch_count,
+                supplied_invA_size,
+                &w_x_tmp_size,
+                &w_x_tmp_arr_size,
+                &w_invA_size,
+                &w_invA_arr_size,
+                &w_x_tmp_size_backup);
+            break;
+        case 256:
+            memory_status = rocblas_internal_trsm_workspace_size<256, BATCHED, T>(
+                side,
+                transA,
+                m,
+                n,
+                batch_count,
+                supplied_invA_size,
+                &w_x_tmp_size,
+                &w_x_tmp_arr_size,
+                &w_invA_size,
+                &w_invA_arr_size,
+                &w_x_tmp_size_backup);
+            break;
+        case 512:
+            memory_status = rocblas_internal_trsm_workspace_size<512, BATCHED, T>(
+                side,
+                transA,
+                m,
+                n,
+                batch_count,
+                supplied_invA_size,
+                &w_x_tmp_size,
+                &w_x_tmp_arr_size,
+                &w_invA_size,
+                &w_invA_arr_size,
+                &w_x_tmp_size_backup);
+            break;
+        case 1024:
+            memory_status = rocblas_internal_trsm_workspace_size<1024, BATCHED, T>(
+                side,
+                transA,
+                m,
+                n,
+                batch_count,
+                supplied_invA_size,
+                &w_x_tmp_size,
+                &w_x_tmp_arr_size,
+                &w_invA_size,
+                &w_invA_arr_size,
+                &w_x_tmp_size_backup);
+            break;
+        default:
+            return rocblas_status_internal_error;
+        }
+    }
 
     if(memory_status != rocblas_status_success && memory_status != rocblas_status_continue)
     {
@@ -1944,7 +2060,7 @@ rocblas_status rocblas_internal_trsm_template_mem(rocblas_handle              ha
     }
 
     rocblas_int k = side == rocblas_side_left ? m : n;
-    if(supplied_invA && supplied_invA_size / BLOCK < k)
+    if(supplied_invA && supplied_invA_size / block < k)
     {
         // One-time warning message
         static auto& once = rocblas_cerr
@@ -4413,6 +4529,216 @@ rocblas_status rocblas_internal_trsm_small_substitution_launcher(rocblas_handle 
     return status;
 }
 
+template <rocblas_int BLOCK, bool BATCHED, bool LOWER_REAL_OPT, typename T, typename U, typename V>
+rocblas_status rocblas_internal_trsm_inversion_block_launcher(rocblas_handle    handle,
+                                                              rocblas_side      side,
+                                                              rocblas_fill      uplo,
+                                                              rocblas_operation transA,
+                                                              rocblas_diagonal  diag,
+                                                              rocblas_int       m,
+                                                              rocblas_int       n,
+                                                              T                 alpha_h,
+                                                              U                 A,
+                                                              rocblas_stride    offset_A,
+                                                              rocblas_int       lda,
+                                                              rocblas_stride    stride_A,
+                                                              V                 B,
+                                                              rocblas_stride    offset_B,
+                                                              rocblas_int       ldb,
+                                                              rocblas_stride    stride_B,
+                                                              rocblas_int       batch_count,
+                                                              bool              optimal_mem,
+                                                              void*             w_x_temp,
+                                                              void*             w_x_temparr,
+                                                              void*             invA,
+                                                              void*             invAarr,
+                                                              U                 supplied_invA,
+                                                              rocblas_int       supplied_invA_size,
+                                                              rocblas_stride    offset_invA,
+                                                              rocblas_stride    stride_invA)
+{
+    static_assert(!LOWER_REAL_OPT || !rocblas_is_complex<T>,
+                  "lower-real TRSM path is only valid for real data types");
+
+    if constexpr(LOWER_REAL_OPT)
+    {
+        if(side != rocblas_side_left || uplo != rocblas_fill_lower
+           || transA != rocblas_operation_none || diag != rocblas_diagonal_non_unit)
+            return rocblas_status_internal_error;
+    }
+
+    rocblas_int k = side == rocblas_side_left ? m : n;
+
+    rocblas_status perf_status = rocblas_status_success;
+
+    if(supplied_invA && supplied_invA_size / BLOCK < k)
+    {
+        perf_status   = rocblas_status_perf_degraded;
+        supplied_invA = nullptr;
+    }
+
+    rocblas_status status = rocblas_status_success;
+
+    if(supplied_invA)
+    {
+        invAarr = (void*)(supplied_invA);
+        invA    = (void*)(supplied_invA);
+    }
+    else
+    {
+        // w_c_temp and w_x_temp can reuse the same device memory.
+        T* w_c_temp = (T*)w_x_temp;
+        stride_invA = BLOCK * k;
+        if constexpr(BATCHED)
+        {
+            // for w_c_temp, we currently can use the same memory from each batch since
+            // trtri_batched is naive (since gemm_batched is naive)
+            RETURN_IF_ROCBLAS_ERROR(setup_batched_array<BLOCK>(
+                handle->get_stream(), (T*)w_c_temp, 0, (T**)w_x_temparr, batch_count));
+            RETURN_IF_ROCBLAS_ERROR(setup_batched_array<BLOCK>(
+                handle->get_stream(), (T*)invA, stride_invA, (T**)invAarr, batch_count));
+        }
+
+        if constexpr(LOWER_REAL_OPT)
+        {
+            status = rocblas_trtri_trsm_lower_real_template<BLOCK, BATCHED, T>(
+                handle,
+                V(BATCHED ? w_x_temparr : w_c_temp),
+                k,
+                A,
+                offset_A,
+                lda,
+                stride_A,
+                V(BATCHED ? invAarr : invA),
+                offset_invA,
+                stride_invA,
+                batch_count);
+        }
+        else
+        {
+            status = rocblas_trtri_trsm_template<BLOCK, BATCHED, T>(
+                handle,
+                V(BATCHED ? w_x_temparr : w_c_temp),
+                uplo,
+                diag,
+                k,
+                A,
+                offset_A,
+                lda,
+                stride_A,
+                V(BATCHED ? invAarr : invA),
+                offset_invA,
+                stride_invA,
+                batch_count);
+        }
+
+        if(status != rocblas_status_success)
+            return status;
+    }
+
+    const bool use_special
+        = trsm_use_special_kernel<BLOCK, BATCHED, T>(side, transA, m, n, batch_count, supplied_invA_size);
+    size_t B_chunk_size = optimal_mem ? size_t(m) + size_t(n) - size_t(k) : 1;
+    size_t x_temp_els   = use_special ? BLOCK * B_chunk_size : size_t(m) * n;
+    if constexpr(BATCHED)
+    {
+        RETURN_IF_ROCBLAS_ERROR(setup_batched_array<BLOCK>(
+            handle->get_stream(), (T*)w_x_temp, x_temp_els, (T**)w_x_temparr, batch_count));
+    }
+
+#ifdef BUILD_WITH_TENSILE
+    if(use_special)
+    {
+        status = special_trsm_template<BLOCK, BATCHED>(handle,
+                                                       side,
+                                                       uplo,
+                                                       transA,
+                                                       diag,
+                                                       m,
+                                                       n,
+                                                       &alpha_h,
+                                                       U(A),
+                                                       offset_A,
+                                                       lda,
+                                                       stride_A,
+                                                       V(B),
+                                                       offset_B,
+                                                       ldb,
+                                                       stride_B,
+                                                       batch_count,
+                                                       U(BATCHED ? invAarr : invA),
+                                                       offset_invA,
+                                                       stride_invA,
+                                                       B_chunk_size,
+                                                       V(BATCHED ? w_x_temparr : w_x_temp),
+                                                       x_temp_els);
+    }
+    else
+#endif
+    {
+        if(side == rocblas_side_left)
+            status = rocblas_trsm_left<BLOCK, BATCHED, T>(handle,
+                                                          uplo,
+                                                          transA,
+                                                          m,
+                                                          n,
+                                                          &alpha_h,
+                                                          U(A),
+                                                          offset_A,
+                                                          lda,
+                                                          stride_A,
+                                                          V(B),
+                                                          offset_B,
+                                                          ldb,
+                                                          stride_B,
+                                                          batch_count,
+                                                          U(BATCHED ? invAarr : invA),
+                                                          offset_invA,
+                                                          stride_invA,
+                                                          V(BATCHED ? w_x_temparr : w_x_temp),
+                                                          x_temp_els);
+        else
+            status = rocblas_trsm_right<BLOCK, BATCHED, T>(handle,
+                                                           uplo,
+                                                           transA,
+                                                           m,
+                                                           n,
+                                                           &alpha_h,
+                                                           U(A),
+                                                           offset_A,
+                                                           lda,
+                                                           stride_A,
+                                                           V(B),
+                                                           offset_B,
+                                                           ldb,
+                                                           stride_B,
+                                                           batch_count,
+                                                           U(BATCHED ? invAarr : invA),
+                                                           offset_invA,
+                                                           stride_invA,
+                                                           V(BATCHED ? w_x_temparr : w_x_temp),
+                                                           x_temp_els);
+
+        if(status != rocblas_status_success)
+            return status;
+
+        rocblas_copy_block_unit<T>(handle,
+                                   m,
+                                   n,
+                                   U(BATCHED ? w_x_temparr : w_x_temp),
+                                   m,
+                                   x_temp_els,
+                                   V(B),
+                                   ldb,
+                                   stride_B,
+                                   batch_count,
+                                   0,
+                                   offset_B);
+    }
+
+    return status == rocblas_status_success ? perf_status : status;
+}
+
 //////////////////////////////
 //////////////////////////////
 //////////////////////////////
@@ -4683,160 +5009,261 @@ rocblas_status rocblas_internal_trsm_launcher(rocblas_handle    handle,
                                                                                   blksize);
             }
 
-            // perf_status indicates whether optimal performance is obtainable with available memory
-            rocblas_status perf_status = rocblas_status_success;
-
-            if(supplied_invA && supplied_invA_size / BLOCK < k)
+            if constexpr(std::is_same_v<T, float>)
             {
-                perf_status   = rocblas_status_perf_degraded;
-                supplied_invA = nullptr;
-            }
+                // Restore the original rocBLAS large-scale path for float exactly.
+                rocblas_status perf_status = rocblas_status_success;
 
-            rocblas_status status = rocblas_status_success;
-
-            if(supplied_invA)
-            {
-                invAarr = (void*)(supplied_invA);
-                invA    = (void*)(supplied_invA);
-            }
-            else
-            {
-                // w_c_temp and w_x_temp can reuse the same device memory
-                T* w_c_temp = (T*)w_x_temp;
-                stride_invA = BLOCK * k;
-                if(BATCHED)
+                if(supplied_invA && supplied_invA_size / BLOCK < k)
                 {
-                    // for w_c_temp, we currently can use the same memory from each batch since
-                    // trtri_batched is naive (since gemm_batched is naive)
-                    RETURN_IF_ROCBLAS_ERROR(setup_batched_array<BLOCK>(
-                        handle->get_stream(), (T*)w_c_temp, 0, (T**)w_x_temparr, batch_count));
-                    RETURN_IF_ROCBLAS_ERROR(setup_batched_array<BLOCK>(
-                        handle->get_stream(), (T*)invA, stride_invA, (T**)invAarr, batch_count));
+                    perf_status   = rocblas_status_perf_degraded;
+                    supplied_invA = nullptr;
                 }
 
-                status = rocblas_trtri_trsm_template<BLOCK, BATCHED, T>(
-                    handle,
-                    V(BATCHED ? w_x_temparr : w_c_temp),
-                    uplo,
-                    diag,
-                    k,
-                    A,
-                    offset_A,
-                    lda,
-                    stride_A,
-                    V(BATCHED ? invAarr : invA),
-                    offset_invA,
-                    stride_invA,
-                    batch_count);
+                rocblas_status status = rocblas_status_success;
 
-                if(status != rocblas_status_success)
-                    return status;
-            }
+                if(supplied_invA)
+                {
+                    invAarr = (void*)(supplied_invA);
+                    invA    = (void*)(supplied_invA);
+                }
+                else
+                {
+                    // w_c_temp and w_x_temp can reuse the same device memory
+                    T* w_c_temp = (T*)w_x_temp;
+                    stride_invA = BLOCK * k;
+                    if(BATCHED)
+                    {
+                        // for w_c_temp, we currently can use the same memory from each batch since
+                        // trtri_batched is naive (since gemm_batched is naive)
+                        RETURN_IF_ROCBLAS_ERROR(setup_batched_array<BLOCK>(
+                            handle->get_stream(), (T*)w_c_temp, 0, (T**)w_x_temparr, batch_count));
+                        RETURN_IF_ROCBLAS_ERROR(setup_batched_array<BLOCK>(
+                            handle->get_stream(), (T*)invA, stride_invA, (T**)invAarr, batch_count));
+                    }
 
-            const bool use_special = trsm_use_special_kernel<BLOCK, BATCHED, T>(
-                side, transA, m, n, batch_count, supplied_invA_size);
-            size_t B_chunk_size = optimal_mem ? size_t(m) + size_t(n) - size_t(k) : 1;
-            size_t x_temp_els   = use_special ? BLOCK * B_chunk_size : size_t(m) * n;
-            if(BATCHED)
-            {
-                RETURN_IF_ROCBLAS_ERROR(setup_batched_array<BLOCK>(
-                    handle->get_stream(), (T*)w_x_temp, x_temp_els, (T**)w_x_temparr, batch_count));
-            }
+                    status = rocblas_trtri_trsm_template<BLOCK, BATCHED, T>(
+                        handle,
+                        V(BATCHED ? w_x_temparr : w_c_temp),
+                        uplo,
+                        diag,
+                        k,
+                        A,
+                        offset_A,
+                        lda,
+                        stride_A,
+                        V(BATCHED ? invAarr : invA),
+                        offset_invA,
+                        stride_invA,
+                        batch_count);
+
+                    if(status != rocblas_status_success)
+                        return status;
+                }
+
+                const bool use_special = trsm_use_special_kernel<BLOCK, BATCHED, T>(
+                    side, transA, m, n, batch_count, supplied_invA_size);
+                size_t B_chunk_size = optimal_mem ? size_t(m) + size_t(n) - size_t(k) : 1;
+                size_t x_temp_els   = use_special ? BLOCK * B_chunk_size : size_t(m) * n;
+                if(BATCHED)
+                {
+                    RETURN_IF_ROCBLAS_ERROR(setup_batched_array<BLOCK>(
+                        handle->get_stream(),
+                        (T*)w_x_temp,
+                        x_temp_els,
+                        (T**)w_x_temparr,
+                        batch_count));
+                }
 
 #ifdef BUILD_WITH_TENSILE
-            if(use_special)
-            {
-                status = special_trsm_template<BLOCK, BATCHED>(handle,
-                                                               side,
-                                                               uplo,
-                                                               transA,
-                                                               diag,
-                                                               m,
-                                                               n,
-                                                               &alpha_h,
-                                                               U(A),
-                                                               offset_A,
-                                                               lda,
-                                                               stride_A,
-                                                               V(B),
-                                                               offset_B,
-                                                               ldb,
-                                                               stride_B,
-                                                               batch_count,
-                                                               U(BATCHED ? invAarr : invA),
-                                                               offset_invA,
-                                                               stride_invA,
-                                                               B_chunk_size,
-                                                               V(BATCHED ? w_x_temparr : w_x_temp),
-                                                               x_temp_els);
+                if(use_special)
+                {
+                    status = special_trsm_template<BLOCK, BATCHED>(handle,
+                                                                   side,
+                                                                   uplo,
+                                                                   transA,
+                                                                   diag,
+                                                                   m,
+                                                                   n,
+                                                                   &alpha_h,
+                                                                   U(A),
+                                                                   offset_A,
+                                                                   lda,
+                                                                   stride_A,
+                                                                   V(B),
+                                                                   offset_B,
+                                                                   ldb,
+                                                                   stride_B,
+                                                                   batch_count,
+                                                                   U(BATCHED ? invAarr : invA),
+                                                                   offset_invA,
+                                                                   stride_invA,
+                                                                   B_chunk_size,
+                                                                   V(BATCHED ? w_x_temparr : w_x_temp),
+                                                                   x_temp_els);
+                }
+                else
+#endif
+                {
+                    if(side == rocblas_side_left)
+                        status = rocblas_trsm_left<BLOCK, BATCHED, T>(handle,
+                                                                      uplo,
+                                                                      transA,
+                                                                      m,
+                                                                      n,
+                                                                      &alpha_h,
+                                                                      U(A),
+                                                                      offset_A,
+                                                                      lda,
+                                                                      stride_A,
+                                                                      V(B),
+                                                                      offset_B,
+                                                                      ldb,
+                                                                      stride_B,
+                                                                      batch_count,
+                                                                      U(BATCHED ? invAarr : invA),
+                                                                      offset_invA,
+                                                                      stride_invA,
+                                                                      V(BATCHED ? w_x_temparr : w_x_temp),
+                                                                      x_temp_els);
+                    else
+                        status = rocblas_trsm_right<BLOCK, BATCHED, T>(handle,
+                                                                       uplo,
+                                                                       transA,
+                                                                       m,
+                                                                       n,
+                                                                       &alpha_h,
+                                                                       U(A),
+                                                                       offset_A,
+                                                                       lda,
+                                                                       stride_A,
+                                                                       V(B),
+                                                                       offset_B,
+                                                                       ldb,
+                                                                       stride_B,
+                                                                       batch_count,
+                                                                       U(BATCHED ? invAarr : invA),
+                                                                       offset_invA,
+                                                                       stride_invA,
+                                                                       V(BATCHED ? w_x_temparr : w_x_temp),
+                                                                       x_temp_els);
+
+                    if(status != rocblas_status_success)
+                        return status;
+
+                    rocblas_copy_block_unit<T>(handle,
+                                               m,
+                                               n,
+                                               U(BATCHED ? w_x_temparr : w_x_temp),
+                                               m,
+                                               x_temp_els,
+                                               V(B),
+                                               ldb,
+                                               stride_B,
+                                               batch_count,
+                                               0,
+                                               offset_B);
+                }
+
+                return status == rocblas_status_success ? perf_status : status;
             }
             else
-#endif
             {
-                if(side == rocblas_side_left)
-                    status
-                        = rocblas_trsm_left<BLOCK, BATCHED, T>(handle,
-                                                               uplo,
-                                                               transA,
-                                                               m,
-                                                               n,
-                                                               &alpha_h,
-                                                               U(A),
-                                                               offset_A,
-                                                               lda,
-                                                               stride_A,
-                                                               V(B),
-                                                               offset_B,
-                                                               ldb,
-                                                               stride_B,
-                                                               batch_count,
-                                                               U(BATCHED ? invAarr : invA),
-                                                               offset_invA,
-                                                               stride_invA,
-                                                               V(BATCHED ? w_x_temparr : w_x_temp),
-                                                               x_temp_els);
-                else
-                    status
-                        = rocblas_trsm_right<BLOCK, BATCHED, T>(handle,
-                                                                uplo,
-                                                                transA,
-                                                                m,
-                                                                n,
-                                                                &alpha_h,
-                                                                U(A),
-                                                                offset_A,
-                                                                lda,
-                                                                stride_A,
-                                                                V(B),
-                                                                offset_B,
-                                                                ldb,
-                                                                stride_B,
-                                                                batch_count,
-                                                                U(BATCHED ? invAarr : invA),
-                                                                offset_invA,
-                                                                stride_invA,
-                                                                V(BATCHED ? w_x_temparr : w_x_temp),
-                                                                x_temp_els);
+                rocblas_int runtime_block
+                    = rocblas_trsm_runtime_block_size<T>(side, uplo, transA, diag, m, n);
+                bool use_lower_real_block = side == rocblas_side_left && uplo == rocblas_fill_lower
+                                            && transA == rocblas_operation_none
+                                            && diag == rocblas_diagonal_non_unit
+                                            && !rocblas_is_complex<T> && !std::is_same_v<T, float>;
 
-                if(status != rocblas_status_success)
-                    return status;
-
-                rocblas_copy_block_unit<T>(handle,
-                                           m,
-                                           n,
-                                           U(BATCHED ? w_x_temparr : w_x_temp),
-                                           m,
-                                           x_temp_els,
-                                           V(B),
-                                           ldb,
-                                           stride_B,
-                                           batch_count,
-                                           0,
-                                           offset_B);
+                switch(runtime_block)
+                {
+                case 64:
+                    if constexpr(!rocblas_is_complex<T>)
+                    {
+                        if(use_lower_real_block)
+                        {
+                            return rocblas_internal_trsm_inversion_block_launcher<64, BATCHED, true, T>(
+                                handle, side, uplo, transA, diag, m, n, alpha_h, A, offset_A, lda,
+                                stride_A, B, offset_B, ldb, stride_B, batch_count, optimal_mem,
+                                w_x_temp, w_x_temparr, invA, invAarr, supplied_invA, supplied_invA_size,
+                                offset_invA, stride_invA);
+                        }
+                    }
+                    return rocblas_internal_trsm_inversion_block_launcher<64, BATCHED, false, T>(
+                        handle, side, uplo, transA, diag, m, n, alpha_h, A, offset_A, lda, stride_A,
+                        B, offset_B, ldb, stride_B, batch_count, optimal_mem, w_x_temp, w_x_temparr,
+                        invA, invAarr, supplied_invA, supplied_invA_size, offset_invA, stride_invA);
+                case 128:
+                    if constexpr(!rocblas_is_complex<T>)
+                    {
+                        if(use_lower_real_block)
+                        {
+                            return rocblas_internal_trsm_inversion_block_launcher<128, BATCHED, true, T>(
+                                handle, side, uplo, transA, diag, m, n, alpha_h, A, offset_A, lda,
+                                stride_A, B, offset_B, ldb, stride_B, batch_count, optimal_mem,
+                                w_x_temp, w_x_temparr, invA, invAarr, supplied_invA, supplied_invA_size,
+                                offset_invA, stride_invA);
+                        }
+                    }
+                    return rocblas_internal_trsm_inversion_block_launcher<128, BATCHED, false, T>(
+                        handle, side, uplo, transA, diag, m, n, alpha_h, A, offset_A, lda, stride_A,
+                        B, offset_B, ldb, stride_B, batch_count, optimal_mem, w_x_temp, w_x_temparr,
+                        invA, invAarr, supplied_invA, supplied_invA_size, offset_invA, stride_invA);
+                case 256:
+                    if constexpr(!rocblas_is_complex<T>)
+                    {
+                        if(use_lower_real_block)
+                        {
+                            return rocblas_internal_trsm_inversion_block_launcher<256, BATCHED, true, T>(
+                                handle, side, uplo, transA, diag, m, n, alpha_h, A, offset_A, lda,
+                                stride_A, B, offset_B, ldb, stride_B, batch_count, optimal_mem,
+                                w_x_temp, w_x_temparr, invA, invAarr, supplied_invA, supplied_invA_size,
+                                offset_invA, stride_invA);
+                        }
+                    }
+                    return rocblas_internal_trsm_inversion_block_launcher<256, BATCHED, false, T>(
+                        handle, side, uplo, transA, diag, m, n, alpha_h, A, offset_A, lda, stride_A,
+                        B, offset_B, ldb, stride_B, batch_count, optimal_mem, w_x_temp, w_x_temparr,
+                        invA, invAarr, supplied_invA, supplied_invA_size, offset_invA, stride_invA);
+                case 512:
+                    if constexpr(rocblas_is_complex<T>)
+                    {
+                        return rocblas_status_internal_error;
+                    }
+                    else if(use_lower_real_block)
+                    {
+                        return rocblas_internal_trsm_inversion_block_launcher<512, BATCHED, true, T>(
+                            handle, side, uplo, transA, diag, m, n, alpha_h, A, offset_A, lda,
+                            stride_A, B, offset_B, ldb, stride_B, batch_count, optimal_mem, w_x_temp,
+                            w_x_temparr, invA, invAarr, supplied_invA, supplied_invA_size, offset_invA,
+                            stride_invA);
+                    }
+                    else
+                    {
+                        return rocblas_status_internal_error;
+                    }
+                case 1024:
+                    if constexpr(rocblas_is_complex<T>)
+                    {
+                        return rocblas_status_internal_error;
+                    }
+                    else if(use_lower_real_block)
+                    {
+                        return rocblas_internal_trsm_inversion_block_launcher<1024, BATCHED, true, T>(
+                            handle, side, uplo, transA, diag, m, n, alpha_h, A, offset_A, lda,
+                            stride_A, B, offset_B, ldb, stride_B, batch_count, optimal_mem, w_x_temp,
+                            w_x_temparr, invA, invAarr, supplied_invA, supplied_invA_size, offset_invA,
+                            stride_invA);
+                    }
+                    else
+                    {
+                        return rocblas_status_internal_error;
+                    }
+                default:
+                    return rocblas_status_internal_error;
+                }
             }
-
-            // If status is successful, return perf_status; else return status
-            return status == rocblas_status_success ? perf_status : status;
         }
     }
 
@@ -4851,7 +5278,9 @@ rocblas_status rocblas_internal_trsm_launcher(rocblas_handle    handle,
     template rocblas_status rocblas_internal_trsm_template_mem<BATCHED_, T_, U_>( \
         rocblas_handle    handle,                                                 \
         rocblas_side      side,                                                   \
+        rocblas_fill      uplo,                                                   \
         rocblas_operation transA,                                                 \
+        rocblas_diagonal  diag,                                                   \
         rocblas_int       m,                                                      \
         rocblas_int       n,                                                      \
         rocblas_int       lda,                                                    \

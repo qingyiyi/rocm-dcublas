@@ -196,7 +196,9 @@ namespace
             rocblas_status perf_status
                 = ROCBLAS_API(rocblas_internal_trsm_template_mem)<false, T>(handle,
                                                                             side,
+                                                                            uplo,
                                                                             transA,
+                                                                            diag,
                                                                             m,
                                                                             n,
                                                                             lda,
